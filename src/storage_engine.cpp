@@ -132,10 +132,74 @@ uint64_t get_file_size(int fd) {
     return static_cast<uint64_t>(st.st_size);
 }
 
-void truncate_log(int fd, uint64_t length) {
-    if (::ftruncate(fd, static_cast<off_t>(length)) == 0) {
-        ::fdatasync(fd);
+VerifyReport verify_log_file(const std::string& data_dir, bool build_active_stats) {
+    VerifyReport report;
+
+    if (!fs::exists(data_dir)) {
+        report.is_healthy = false;
+        report.errors.push_back("Data directory does not exist: " + data_dir);
+        return report;
     }
+
+    std::string log_path = (fs::path(data_dir) / "data.log").string();
+    if (!fs::exists(log_path)) {
+        report.is_healthy = false;
+        report.errors.push_back("Log file data.log not found in: " + data_dir);
+        return report;
+    }
+
+    int fd = ::open(log_path.c_str(), O_RDONLY);
+    if (fd < 0) {
+        report.is_healthy = false;
+        report.errors.push_back("Unable to open log file: " + std::string(std::strerror(errno)));
+        return report;
+    }
+
+    try {
+        report.total_log_bytes = get_file_size(fd);
+        uint64_t offset = 0;
+        std::unordered_map<uint64_t, uint32_t> active_sizes;
+        std::vector<uint8_t> payload_buf;
+
+        while (offset < report.total_log_bytes) {
+            ParsedRecord rec{};
+            std::string error;
+            if (!read_valid_record(fd, offset, report.total_log_bytes, payload_buf, rec, error)) {
+                report.is_healthy = false;
+                report.corrupted_records++;
+                report.errors.push_back(error);
+                break;
+            }
+
+            report.total_records++;
+            if (rec.type == OpType::PUT) {
+                report.put_records++;
+                if (build_active_stats) {
+                    active_sizes[rec.key] = rec.val_size;
+                }
+            } else {
+                report.delete_records++;
+                if (build_active_stats) {
+                    active_sizes.erase(rec.key);
+                }
+            }
+
+            offset += RECORD_HEADER_SIZE + rec.val_size;
+        }
+
+        if (build_active_stats) {
+            report.active_keys = active_sizes.size();
+            for (const auto& [_, sz] : active_sizes) {
+                report.active_bytes += sz;
+            }
+        }
+    } catch (const std::exception& e) {
+        report.is_healthy = false;
+        report.errors.push_back(e.what());
+    }
+
+    ::close(fd);
+    return report;
 }
 
 } // namespace
@@ -183,29 +247,48 @@ void StorageEngine::open(const std::string& data_dir) {
 }
 
 void StorageEngine::sync() {
-    if (log_fd_ >= 0 && ::fdatasync(log_fd_) < 0) {
+    if (log_fd_ >= 0 && !corrupted_ && ::fdatasync(log_fd_) < 0) {
         throw std::runtime_error("Failed to sync log file: " + std::string(std::strerror(errno)));
     }
 }
 
 VerifyReport StorageEngine::verify() {
     sync();
-    return verify(data_dir_);
+    VerifyReport report = verify_log_file(data_dir_, false);
+    if (report.is_healthy) {
+        report.active_keys = keydir_.size();
+        for (const auto& [_, entry] : keydir_) {
+            report.active_bytes += entry.val_size;
+        }
+    }
+    return report;
 }
 
 void StorageEngine::close() {
     if (log_fd_ >= 0) {
-        ::fdatasync(log_fd_);
+        if (!corrupted_) {
+            ::fdatasync(log_fd_);
+        }
         ::close(log_fd_);
         log_fd_ = -1;
     }
     keydir_.clear();
     append_offset_ = 0;
+    corrupted_ = false;
+    corruption_error_.clear();
+}
+
+void StorageEngine::ensure_healthy() const {
+    if (corrupted_) {
+        throw std::runtime_error("Storage log is corrupted: " + corruption_error_);
+    }
 }
 
 void StorageEngine::recover() {
     keydir_.clear();
     append_offset_ = 0;
+    corrupted_ = false;
+    corruption_error_.clear();
 
     uint64_t file_size = get_file_size(log_fd_);
     uint64_t offset = 0;
@@ -215,7 +298,8 @@ void StorageEngine::recover() {
         ParsedRecord rec{};
         std::string error;
         if (!read_valid_record(log_fd_, offset, file_size, payload_buf, rec, error)) {
-            truncate_log(log_fd_, offset);
+            corrupted_ = true;
+            corruption_error_ = error;
             break;
         }
 
@@ -232,6 +316,8 @@ void StorageEngine::recover() {
 }
 
 bool StorageEngine::put(uint64_t key, const std::string& value) {
+    ensure_healthy();
+
     std::vector<uint8_t> buffer = Record::serialize(OpType::PUT, key, value);
     pwrite_all(log_fd_, buffer.data(), buffer.size(), static_cast<off_t>(append_offset_));
 
@@ -245,6 +331,8 @@ bool StorageEngine::put(uint64_t key, const std::string& value) {
 }
 
 bool StorageEngine::get(uint64_t key, std::string& value) {
+    ensure_healthy();
+
     auto it = keydir_.find(key);
     if (it == keydir_.end()) {
         return false;
@@ -260,6 +348,8 @@ bool StorageEngine::get(uint64_t key, std::string& value) {
 }
 
 bool StorageEngine::del(uint64_t key) {
+    ensure_healthy();
+
     auto it = keydir_.find(key);
     if (it == keydir_.end()) {
         return false;
@@ -274,67 +364,7 @@ bool StorageEngine::del(uint64_t key) {
 }
 
 VerifyReport StorageEngine::verify(const std::string& data_dir) {
-    VerifyReport report;
-
-    if (!fs::exists(data_dir)) {
-        report.is_healthy = false;
-        report.errors.push_back("Data directory does not exist: " + data_dir);
-        return report;
-    }
-
-    std::string log_path = (fs::path(data_dir) / "data.log").string();
-    if (!fs::exists(log_path)) {
-        report.is_healthy = false;
-        report.errors.push_back("Log file data.log not found in: " + data_dir);
-        return report;
-    }
-
-    int fd = ::open(log_path.c_str(), O_RDONLY);
-    if (fd < 0) {
-        report.is_healthy = false;
-        report.errors.push_back("Unable to open log file: " + std::string(std::strerror(errno)));
-        return report;
-    }
-
-    try {
-        report.total_log_bytes = get_file_size(fd);
-        uint64_t offset = 0;
-        std::unordered_map<uint64_t, KeyDirEntry> index;
-        std::vector<uint8_t> payload_buf;
-
-        while (offset < report.total_log_bytes) {
-            ParsedRecord rec{};
-            std::string error;
-            if (!read_valid_record(fd, offset, report.total_log_bytes, payload_buf, rec, error)) {
-                report.is_healthy = false;
-                report.corrupted_records++;
-                report.errors.push_back(error);
-                break;
-            }
-
-            report.total_records++;
-            if (rec.type == OpType::PUT) {
-                report.put_records++;
-                index[rec.key] = KeyDirEntry{offset, offset + RECORD_HEADER_SIZE, rec.val_size};
-            } else {
-                report.delete_records++;
-                index.erase(rec.key);
-            }
-
-            offset += RECORD_HEADER_SIZE + rec.val_size;
-        }
-
-        report.active_keys = index.size();
-        for (const auto& [_, entry] : index) {
-            report.active_bytes += entry.val_size;
-        }
-    } catch (const std::exception& e) {
-        report.is_healthy = false;
-        report.errors.push_back(e.what());
-    }
-
-    ::close(fd);
-    return report;
+    return verify_log_file(data_dir, true);
 }
 
 } // namespace storage

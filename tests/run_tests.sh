@@ -46,7 +46,7 @@ cat << 'EOF' > "$EXP1"
 {"id": 9, "status": "ok"}
 EOF
 
-bash "$RUN_SH" --data-dir "$DB1" --input "$IN1" --output "$OUT1" > /dev/null
+"$RUN_SH" --data-dir "$DB1" --input "$IN1" --output "$OUT1" > /dev/null
 diff -u "$EXP1" "$OUT1"
 echo "  -> PASS"
 
@@ -63,7 +63,7 @@ cat << 'EOF' > "$IN2A"
 {"id": 11, "op": "put", "key": 200, "value": "persist_2"}
 {"id": 12, "op": "delete", "key": 200}
 EOF
-bash "$RUN_SH" --data-dir "$DB1" --input "$IN2A" --output "$OUT2A" > /dev/null
+"$RUN_SH" --data-dir "$DB1" --input "$IN2A" --output "$OUT2A" > /dev/null
 
 cat << 'EOF' > "$IN2B"
 {"id": 20, "op": "get", "key": 100}
@@ -81,7 +81,7 @@ cat << 'EOF' > "$EXP2B"
 {"id": 24, "status": "ok"}
 EOF
 
-bash "$RUN_SH" --data-dir "$DB1" --input "$IN2B" --output "$OUT2B" > /dev/null
+"$RUN_SH" --data-dir "$DB1" --input "$IN2B" --output "$OUT2B" > /dev/null
 diff -u "$EXP2B" "$OUT2B"
 echo "  -> PASS"
 
@@ -99,7 +99,7 @@ cat << EOF > "$IN3A"
 {"id": 2, "op": "put", "key": 0, "value": ""}
 {"id": 3, "op": "put", "key": 42, "value": "$LARGE_VAL"}
 EOF
-bash "$RUN_SH" --data-dir "$DB3" --input "$IN3A" --output "$OUT3A" > /dev/null
+"$RUN_SH" --data-dir "$DB3" --input "$IN3A" --output "$OUT3A" > /dev/null
 
 cat << 'EOF' > "$IN3B"
 {"id": 4, "op": "get", "key": 18446744073709551615}
@@ -107,7 +107,7 @@ cat << 'EOF' > "$IN3B"
 {"id": 6, "op": "get", "key": 42}
 {"id": 7, "op": "verify"}
 EOF
-bash "$RUN_SH" --data-dir "$DB3" --input "$IN3B" --output "$OUT3B" > /dev/null
+"$RUN_SH" --data-dir "$DB3" --input "$IN3B" --output "$OUT3B" > /dev/null
 
 python3 - "$OUT3B" << 'PY'
 import json, sys
@@ -131,48 +131,92 @@ cat << 'EOF' > "$IN4"
 {"id": 2, "op": "put", "key": 10}
 {"id": 3, "op": "get", "key": -5}
 {"id": 4, "op": "get"}
+{"id": 5, "op": "put", "key": 18446744073709551616, "value": "overflow"}
+{"id": 6, "op": "put", "key": 1, "value": [1, 2, 3]}
 not valid json at all
-{"id": 6, "op": "verify"}
+{"id": 8, "op": "verify"}
 EOF
-bash "$RUN_SH" --data-dir "$DB4" --input "$IN4" --output "$OUT4" > /dev/null
+"$RUN_SH" --data-dir "$DB4" --input "$IN4" --output "$OUT4" > /dev/null
 
 python3 - "$OUT4" << 'PY'
 import json, sys
 rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
-assert len(rows) == 6, f"Expected 6 responses, got {len(rows)}"
-for idx, expected_id in enumerate([1, 2, 3, 4, None]):
+assert len(rows) == 8, f"Expected 8 responses, got {len(rows)}"
+for idx, expected_id in enumerate([1, 2, 3, 4, 5, 6, None]):
     assert rows[idx]["id"] == expected_id, rows[idx]
     assert rows[idx]["status"] == "error", rows[idx]
     assert isinstance(rows[idx].get("message"), str) and rows[idx]["message"], rows[idx]
-assert rows[5] == {"id": 6, "status": "ok"}, rows[5]
+assert rows[7] == {"id": 8, "status": "ok"}, rows[7]
 PY
 echo "  -> PASS"
 
-# Test 5: Corrupted log detection via CLI 'verify' and torn-write recovery
-echo "[Test 5] Corruption detection and torn-write recovery..."
+# Test 5: Corrupted log detection via CLI 'verify' and JSONL 'verify' (no silent truncation)
+echo "[Test 5] Corruption detection without silent truncation..."
 printf '\xED\x01\x12\x34' >> "$DB1/data.log"
+CORRUPT_SIZE="$(stat -c%s "$DB1/data.log")"
 
 if "$ROOT_DIR/engine" verify --data-dir "$DB1" > /dev/null 2>&1; then
-    echo "FAIL: verify should have reported corruption!"
+    echo "FAIL: CLI verify should have reported corruption!"
     exit 1
 fi
 
 IN5="$TMP_DIR/in5.jsonl"
 OUT5="$TMP_DIR/out5.jsonl"
-EXP5="$TMP_DIR/exp5.jsonl"
 
 cat << 'EOF' > "$IN5"
-{"id": 30, "op": "get", "key": 100}
-{"id": 31, "op": "verify"}
+{"id": 30, "op": "verify"}
+{"id": 31, "op": "get", "key": 100}
 EOF
 
-cat << 'EOF' > "$EXP5"
-{"id": 30, "status": "ok", "value": "persist_1"}
-{"id": 31, "status": "ok"}
-EOF
+"$RUN_SH" --data-dir "$DB1" --input "$IN5" --output "$OUT5" > /dev/null
 
-bash "$RUN_SH" --data-dir "$DB1" --input "$IN5" --output "$OUT5" > /dev/null
-diff -u "$EXP5" "$OUT5"
+AFTER_SIZE="$(stat -c%s "$DB1/data.log")"
+if [ "$CORRUPT_SIZE" != "$AFTER_SIZE" ]; then
+    echo "FAIL: data.log size changed from $CORRUPT_SIZE to $AFTER_SIZE (silent truncation)!"
+    exit 1
+fi
+
+python3 - "$OUT5" << 'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+assert len(rows) == 2, rows
+assert rows[0]["id"] == 30 and rows[0]["status"] == "error" and rows[0].get("message"), rows[0]
+assert rows[1]["id"] == 31 and rows[1]["status"] == "error" and rows[1].get("message"), rows[1]
+PY
+echo "  -> PASS"
+
+# Test 6: UTF-8 and JSON UTF-16 surrogate pairs (\uD83D\uDE00) across restart
+echo "[Test 6] UTF-8 accents and JSON UTF-16 surrogate pairs..."
+DB6="$TMP_DIR/db6"
+IN6A="$TMP_DIR/in6a.jsonl"
+OUT6A="$TMP_DIR/out6a.jsonl"
+IN6B="$TMP_DIR/in6b.jsonl"
+OUT6B="$TMP_DIR/out6b.jsonl"
+
+python3 - "$IN6A" << 'PY'
+import json, sys
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    f.write(json.dumps({"id": 1, "op": "put", "key": 1, "value": "olá ação çãõ"}) + "\n")
+    f.write(json.dumps({"id": 2, "op": "put", "key": 2, "value": "emoji 🚀😀"}) + "\n")
+PY
+"$RUN_SH" --data-dir "$DB6" --input "$IN6A" --output "$OUT6A" > /dev/null
+
+cat << 'EOF' > "$IN6B"
+{"id": 3, "op": "get", "key": 1}
+{"id": 4, "op": "get", "key": 2}
+{"id": 5, "op": "verify"}
+EOF
+"$RUN_SH" --data-dir "$DB6" --input "$IN6B" --output "$OUT6B" > /dev/null
+
+python3 - "$OUT6B" << 'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+assert rows == [
+    {"id": 3, "status": "ok", "value": "olá ação çãõ"},
+    {"id": 4, "status": "ok", "value": "emoji 🚀😀"},
+    {"id": 5, "status": "ok"},
+], rows
+PY
 echo "  -> PASS"
 
 echo "=================================================="

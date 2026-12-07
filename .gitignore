@@ -4,3 +4,4 @@ storage_engine
 *.o
 data-publica/
 *-results.jsonl
+workload-publico-ed2

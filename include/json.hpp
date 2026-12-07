@@ -12,6 +12,7 @@ enum class JsonType {
     Boolean,
     Number,
     String,
+    Array,
     Object
 };
 

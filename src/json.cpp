@@ -16,6 +16,39 @@ void skip_whitespace(const std::string& str, size_t& idx) {
     }
 }
 
+bool parse_hex4(const std::string& str, size_t& idx, uint32_t& out) {
+    if (idx + 4 > str.size()) return false;
+    uint32_t val = 0;
+    for (int i = 0; i < 4; ++i) {
+        char h = str[idx++];
+        val <<= 4;
+        if (h >= '0' && h <= '9') val |= static_cast<uint32_t>(h - '0');
+        else if (h >= 'a' && h <= 'f') val |= static_cast<uint32_t>(h - 'a' + 10);
+        else if (h >= 'A' && h <= 'F') val |= static_cast<uint32_t>(h - 'A' + 10);
+        else return false;
+    }
+    out = val;
+    return true;
+}
+
+void append_utf8(std::string& out, uint32_t cp) {
+    if (cp <= 0x7Fu) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FFu) {
+        out.push_back(static_cast<char>(0xC0u | ((cp >> 6) & 0x1Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0xFFFFu) {
+        out.push_back(static_cast<char>(0xE0u | ((cp >> 12) & 0x0Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xF0u | ((cp >> 18) & 0x07u)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
 bool parse_string(const std::string& str, size_t& idx, std::string& out) {
     if (idx >= str.size() || str[idx] != '"') return false;
     idx++; // Skip opening quote
@@ -38,26 +71,25 @@ bool parse_string(const std::string& str, size_t& idx, std::string& out) {
                 case 'r':  out.push_back('\r'); break;
                 case 't':  out.push_back('\t'); break;
                 case 'u': {
-                    if (idx + 4 > str.size()) return false;
                     uint32_t cp = 0;
-                    for (int i = 0; i < 4; ++i) {
-                        char h = str[idx++];
-                        cp <<= 4;
-                        if (h >= '0' && h <= '9') cp |= static_cast<uint32_t>(h - '0');
-                        else if (h >= 'a' && h <= 'f') cp |= static_cast<uint32_t>(h - 'a' + 10);
-                        else if (h >= 'A' && h <= 'F') cp |= static_cast<uint32_t>(h - 'A' + 10);
-                        else return false;
+                    if (!parse_hex4(str, idx, cp)) return false;
+
+                    if (cp >= 0xD800u && cp <= 0xDBFFu) {
+                        // UTF-16 surrogate pair
+                        if (idx + 6 > str.size() || str[idx] != '\\' || str[idx + 1] != 'u') {
+                            return false;
+                        }
+                        idx += 2;
+                        uint32_t low = 0;
+                        if (!parse_hex4(str, idx, low) || low < 0xDC00u || low > 0xDFFFu) {
+                            return false;
+                        }
+                        cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+                    } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+                        return false; // Unpaired low surrogate
                     }
-                    if (cp <= 0x7Fu) {
-                        out.push_back(static_cast<char>(cp));
-                    } else if (cp <= 0x7FFu) {
-                        out.push_back(static_cast<char>(0xC0u | ((cp >> 6) & 0x1Fu)));
-                        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-                    } else {
-                        out.push_back(static_cast<char>(0xE0u | ((cp >> 12) & 0x0Fu)));
-                        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-                        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-                    }
+
+                    append_utf8(out, cp);
                     break;
                 }
                 default:
@@ -113,6 +145,35 @@ bool parse_object(const std::string& str, size_t& idx, JsonValue& val) {
     return false;
 }
 
+bool parse_array(const std::string& str, size_t& idx, JsonValue& val) {
+    if (idx >= str.size() || str[idx] != '[') return false;
+    idx++; // Skip '['
+    val.type = JsonType::Array;
+
+    skip_whitespace(str, idx);
+    if (idx < str.size() && str[idx] == ']') {
+        idx++;
+        return true;
+    }
+
+    while (idx < str.size()) {
+        JsonValue elem;
+        if (!parse_value(str, idx, elem)) return false;
+
+        skip_whitespace(str, idx);
+        if (idx < str.size() && str[idx] == ',') {
+            idx++;
+            continue;
+        }
+        if (idx < str.size() && str[idx] == ']') {
+            idx++;
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
 bool parse_number(const std::string& str, size_t& idx, JsonValue& val) {
     val.type = JsonType::Number;
     val.num_val = 0;
@@ -143,6 +204,18 @@ bool parse_number(const std::string& str, size_t& idx, JsonValue& val) {
         }
         if (idx == frac_start) return false;
     }
+    if (idx < str.size() && (str[idx] == 'e' || str[idx] == 'E')) {
+        has_fraction_or_exp = true;
+        idx++;
+        if (idx < str.size() && (str[idx] == '+' || str[idx] == '-')) {
+            idx++;
+        }
+        size_t exp_start = idx;
+        while (idx < str.size() && std::isdigit(static_cast<unsigned char>(str[idx])) != 0) {
+            idx++;
+        }
+        if (idx == exp_start) return false;
+    }
 
     val.str_val = str.substr(start, idx - start);
     if (!negative && !has_fraction_or_exp) {
@@ -169,6 +242,9 @@ bool parse_value(const std::string& str, size_t& idx, JsonValue& val) {
     }
     if (c == '{') {
         return parse_object(str, idx, val);
+    }
+    if (c == '[') {
+        return parse_array(str, idx, val);
     }
     if (c == 't' && str.compare(idx, 4, "true") == 0) {
         idx += 4;

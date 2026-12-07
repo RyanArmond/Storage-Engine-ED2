@@ -61,14 +61,19 @@ public:
     size_t active_key_count() const { return keydir_.size(); }
     uint64_t current_log_size() const { return append_offset_; }
     const std::string& data_dir() const { return data_dir_; }
+    bool is_corrupted() const { return corrupted_; }
+    const std::string& corruption_error() const { return corruption_error_; }
 
 private:
     void recover();
+    void ensure_healthy() const;
 
     std::string data_dir_;
     std::string log_file_path_;
     int log_fd_{-1};
     uint64_t append_offset_{0};
+    bool corrupted_{false};
+    std::string corruption_error_;
 
     // In-memory index: uint64_t key -> disk location in data.log
     std::unordered_map<uint64_t, KeyDirEntry> keydir_;

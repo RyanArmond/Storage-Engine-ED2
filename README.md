@@ -43,12 +43,13 @@ bash tests/run_tests.sh
 ```
 
 ### 3.3. Validação Pública (exemplo)
+Com o pacote oficial de workloads públicos extraído (por exemplo, em `workload-publico-ed2/`):
 ```bash
-./run.sh --data-dir ./data-publica --input workloads/public/persistence-setup.jsonl --output setup-results.jsonl
-python3 scripts/check_results.py workloads/public/persistence-setup.expected.jsonl setup-results.jsonl
+./run.sh --data-dir ./data-publica --input workload-publico-ed2/workloads/public/persistence-setup.jsonl --output setup-results.jsonl
+python3 workload-publico-ed2/scripts/check_results.py workload-publico-ed2/workloads/public/persistence-setup.expected.jsonl setup-results.jsonl
 
-./run.sh --data-dir ./data-publica --input workloads/public/persistence-restart.jsonl --output restart-results.jsonl
-python3 scripts/check_results.py workloads/public/persistence-restart.expected.jsonl restart-results.jsonl
+./run.sh --data-dir ./data-publica --input workload-publico-ed2/workloads/public/persistence-restart.jsonl --output restart-results.jsonl
+python3 workload-publico-ed2/scripts/check_results.py workload-publico-ed2/workloads/public/persistence-restart.expected.jsonl restart-results.jsonl
 ```
 
 ---
