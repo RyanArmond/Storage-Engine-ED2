@@ -9,8 +9,8 @@
 namespace storage {
 
 struct KeyDirEntry {
-    uint64_t record_offset; // Starting byte offset of the 18-byte record header
-    uint64_t val_offset;    // Starting byte offset of value payload
+    uint64_t record_offset; // Byte offset of the 18-byte record header
+    uint64_t val_offset;    // Byte offset of the value payload
     uint32_t val_size;      // Size of value in bytes
 };
 
@@ -31,43 +31,51 @@ public:
     StorageEngine();
     ~StorageEngine();
 
-    // Prevent copy
     StorageEngine(const StorageEngine&) = delete;
     StorageEngine& operator=(const StorageEngine&) = delete;
 
-    // Initializes storage layout in data_dir (creates directory & log file)
+    // Creates data_dir and resets data.log (used by CLI 'init')
     static void init(const std::string& data_dir);
 
-    // Verifies data directory integrity without mutating it
+    // Verifies data.log integrity without modifying it
     static VerifyReport verify(const std::string& data_dir);
 
-    // Opens engine and recovers in-memory index from append-only log
+    // Opens data_dir (creating it if needed) and rebuilds KeyDir from data.log
     void open(const std::string& data_dir);
 
-    // Closes engine, syncing remaining buffers
+    // Flushes pending OS buffers to disk
+    void sync();
+
+    // Syncs and verifies the currently open storage directory
+    VerifyReport verify();
+
+    // Syncs and closes the log file
     void close();
 
-    // KV Operations
+    // Key-value operations
     bool put(uint64_t key, const std::string& value);
     bool get(uint64_t key, std::string& value);
     bool del(uint64_t key);
 
-    // Inspection
+    // Inspection helpers
     size_t active_key_count() const { return keydir_.size(); }
     uint64_t current_log_size() const { return append_offset_; }
     const std::string& data_dir() const { return data_dir_; }
+    bool is_corrupted() const { return corrupted_; }
+    const std::string& corruption_error() const { return corruption_error_; }
 
 private:
     void recover();
-    static void pwrite_all(int fd, const void* buf, size_t count, off_t offset);
-    static void pread_all(int fd, void* buf, size_t count, off_t offset);
+    void ensure_healthy() const;
 
     std::string data_dir_;
     std::string log_file_path_;
     int log_fd_{-1};
     uint64_t append_offset_{0};
+    bool corrupted_{false};
+    std::string corruption_error_;
 
-    // In-memory index: KeyDir (Key -> KeyDirEntry)
+    // In-memory index: uint64_t key -> disk location in data.log
     std::unordered_map<uint64_t, KeyDirEntry> keydir_;
 };
 

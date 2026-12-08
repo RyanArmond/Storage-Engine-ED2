@@ -12,6 +12,7 @@ enum class JsonType {
     Boolean,
     Number,
     String,
+    Array,
     Object
 };
 
@@ -19,6 +20,7 @@ struct JsonValue {
     JsonType type{JsonType::Null};
     std::string str_val;
     uint64_t num_val{0};
+    bool is_uint64{false};
     bool bool_val{false};
     std::unordered_map<std::string, JsonValue> obj_val;
 
@@ -40,14 +42,14 @@ public:
 };
 
 struct WorkloadCommand {
-    uint64_t id{0};
+    std::optional<uint64_t> id;
     std::string op;
     uint64_t key{0};
     std::string value;
-    bool has_value{false};
 };
 
-bool parse_workload_command(const std::string& line, WorkloadCommand& cmd);
+bool parse_workload_command(const std::string& line, WorkloadCommand& cmd, std::string& error_msg);
 std::string format_response(uint64_t id, const std::string& status, const std::optional<std::string>& value = std::nullopt);
+std::string format_error_response(std::optional<uint64_t> id, const std::string& message);
 
 } // namespace storage
