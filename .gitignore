@@ -5,3 +5,4 @@ storage_engine
 data-publica/
 *-results.jsonl
 workload-publico-ed2
+*.zip
