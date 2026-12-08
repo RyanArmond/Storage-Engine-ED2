@@ -4,6 +4,8 @@ Implementação de um motor de armazenamento persistente chave-valor (*Storage E
 
 O motor utiliza o modelo arquitetural **Bitcask** (*Append-Only Log* em disco + índice `KeyDir` em memória), mantendo todos os valores exclusivamente em disco e garantindo persistência entre reinicializações, integridade com CRC-32 (IEEE 802.3) e código enxuto e fácil de auditar.
 
+**Repositório:** https://github.com/RyanArmond/Storage-Engine-ED2
+
 ---
 
 ## 1. Integrantes do Grupo
